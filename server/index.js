@@ -2,6 +2,7 @@ import 'dotenv/config'
 import { randomUUID, createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto'
 import { readFileSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import express from 'express'
 import cors from 'cors'
 import multer from 'multer'
@@ -15,6 +16,7 @@ import { logAgentEvent } from './agentEvents.js'
 
 const app = express()
 const port = Number(process.env.PORT ?? 3001)
+const distDirectory = path.join(path.dirname(fileURLToPath(import.meta.url)), '../dist')
 const jwtSecret = process.env.JWT_SECRET || randomBytes(32).toString('hex')
 const jwtLifetimeSeconds = 7 * 24 * 60 * 60
 const smtpConfigured = Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS && process.env.SMTP_FROM)
@@ -572,6 +574,14 @@ app.post('/api/handovers/redeem', (request, response) => {
   }
   database.prepare("UPDATE claims SET status = 'completed' WHERE id = ?").run(claim.id)
   response.json({ completed: true })
+})
+
+app.use(express.static(distDirectory))
+app.get('/{*splat}', (request, response) => {
+  if (request.path === '/api' || request.path.startsWith('/api/')) {
+    return response.status(404).json({ error: 'API route not found.' })
+  }
+  response.sendFile(path.join(distDirectory, 'index.html'))
 })
 
 app.use((error, _request, response, _next) => {
