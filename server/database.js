@@ -41,12 +41,7 @@ database.exec(`
   CREATE TABLE IF NOT EXISTS claims (
     id TEXT PRIMARY KEY,
     match_id TEXT NOT NULL REFERENCES matches(id),
-    claimant_name TEXT NOT NULL,
     claimant_email TEXT NOT NULL,
-    questions_json TEXT NOT NULL,
-    expected_details_json TEXT NOT NULL,
-    answers_json TEXT NOT NULL DEFAULT '[]',
-    correct_count INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'pending',
     handover_token_hash TEXT,
     expires_at TEXT,
@@ -82,7 +77,44 @@ database.exec(`
     message TEXT NOT NULL,
     created_at TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS auth_otps (
+    id TEXT PRIMARY KEY,
+    email TEXT NOT NULL,
+    purpose TEXT NOT NULL CHECK (purpose IN ('login', 'claim')),
+    match_id TEXT REFERENCES matches(id),
+    code_hash TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    consumed_at TEXT,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS auth_otps_lookup
+  ON auth_otps (email, purpose, match_id, created_at);
 `)
+
+const claimColumns = database.pragma('table_info(claims)')
+if (claimColumns.some((column) => column.name === 'questions_json')) {
+  database.exec(`
+    CREATE TABLE claims_email_only (
+      id TEXT PRIMARY KEY,
+      match_id TEXT NOT NULL REFERENCES matches(id),
+      claimant_email TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      handover_token_hash TEXT,
+      expires_at TEXT,
+      created_at TEXT NOT NULL
+    );
+    INSERT INTO claims_email_only (id, match_id, claimant_email, status, handover_token_hash, expires_at, created_at)
+    SELECT id, match_id, claimant_email,
+      CASE WHEN status IN ('pending', 'failed') THEN 'abandoned' ELSE status END,
+      handover_token_hash, expires_at, created_at
+    FROM claims;
+    DROP TABLE claims;
+    ALTER TABLE claims_email_only RENAME TO claims;
+  `)
+}
 
 if (!database.pragma('table_info(items)').some((column) => column.name === 'visual_summary')) {
   database.exec("ALTER TABLE items ADD COLUMN visual_summary TEXT NOT NULL DEFAULT ''")

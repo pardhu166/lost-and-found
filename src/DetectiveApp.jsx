@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Circle, CircleMarker, MapContainer, Polyline, TileLayer, Tooltip, useMap, useMapEvents } from 'react-leaflet'
-import { Activity, ArrowDownRight, ArrowLeft, ArrowRight, Bell, Bot, Check, CheckCircle2, Clock3, Compass, ImagePlus, LocateFixed, Mail, MapPin, MessageCircleMore, Plus, Search, Send, ShieldCheck, Sparkles, X } from 'lucide-react'
+import { Activity, ArrowDownRight, ArrowLeft, ArrowRight, Bell, Bot, Check, CheckCircle2, Clock3, Compass, ImagePlus, LocateFixed, LogIn, Mail, MapPin, Plus, Search, Send, ShieldCheck, Sparkles, UserRound, X } from 'lucide-react'
 import 'leaflet/dist/leaflet.css'
 import './detective.css'
 import './onboarding.css'
@@ -80,6 +80,15 @@ function App() {
   const [filter, setFilter] = useState('all')
   const [reportOpen, setReportOpen] = useState(false)
   const [reportType, setReportType] = useState('lost')
+  const [authSession, setAuthSession] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem('detectiveAuthSession') ?? 'null')
+    } catch {
+      return null
+    }
+  })
+  const [authOpen, setAuthOpen] = useState(false)
+  const [pendingAuthAction, setPendingAuthAction] = useState(null)
     const [reportGuide, setReportGuide] = useState(null)
     const [assistantOpen, setAssistantOpen] = useState(false)
     const [assistantTab, setAssistantTab] = useState('activity')
@@ -109,9 +118,44 @@ function App() {
   }
 
   function openReport(type = 'lost', guide = null) {
+    if (!authSession?.token) {
+      setPendingAuthAction({ kind: 'report', type, guide })
+      setAuthOpen(true)
+      return
+    }
     setReportType(type)
     setReportGuide(guide)
     setReportOpen(true)
+  }
+
+  function openClaim(match) {
+    if (!authSession?.token) {
+      setPendingAuthAction({ kind: 'claim', match })
+      setAuthOpen(true)
+      return
+    }
+    setClaimMatch(match)
+  }
+
+  function completeSignIn(session) {
+    setAuthSession(session)
+    localStorage.setItem('detectiveAuthSession', JSON.stringify(session))
+    setAuthOpen(false)
+    const pending = pendingAuthAction
+    setPendingAuthAction(null)
+    if (pending?.kind === 'report') {
+      setReportType(pending.type)
+      setReportGuide(pending.guide)
+      setReportOpen(true)
+    } else if (pending?.kind === 'claim') {
+      setClaimMatch(pending.match)
+    }
+  }
+
+  function signOut() {
+    localStorage.removeItem('detectiveAuthSession')
+    setAuthSession(null)
+    setNotice('You have signed out.')
   }
 
   function rememberRequest(item, email) {
@@ -145,6 +189,24 @@ function App() {
       })
     return () => { active = false }
   }, [])
+    useEffect(() => {
+      if (!authSession?.token) return undefined
+      let active = true
+      fetch('/api/auth/me', { headers: { Authorization: `Bearer ${authSession.token}` } })
+        .then(async (response) => {
+          if (!response.ok) throw new Error('Session expired')
+          return response.json()
+        })
+        .then((result) => {
+          if (active) setAuthSession((current) => current ? { ...current, user: result.user } : null)
+        })
+        .catch(() => {
+          if (!active) return
+          localStorage.removeItem('detectiveAuthSession')
+          setAuthSession(null)
+        })
+      return () => { active = false }
+    }, [authSession?.token])
   useEffect(() => {
     const emails = [...new Set(trackedRequests.map((request) => request.email?.trim().toLowerCase()).filter(Boolean))]
     if (!emails.length) return undefined
@@ -202,8 +264,8 @@ function App() {
   const lostCount = items.filter((item) => item.type === 'lost').length
   const foundCount = items.filter((item) => item.type === 'found').length
   const unreadNotifications = notifications.filter((notification) => !notification.readAt).length
-  const pendingQuizzes = trackedRequests.flatMap((request) => {
-    if (request.type !== 'lost') return []
+  const pendingClaims = trackedRequests.flatMap((request) => {
+    if (!authSession?.user?.email || request.type !== 'lost' || request.email?.toLowerCase() !== authSession.user.email.toLowerCase()) return []
     const item = items.find((entry) => entry.id === request.id)
     const match = matches.find((entry) => entry.lost.id === request.id)
     return item && match && !verifiedMatches.includes(match.id) ? [{ item, match }] : []
@@ -238,10 +300,10 @@ function App() {
       setNotice('This match is no longer available.')
       return
     }
-    if (notification.itemId === match.lost.id) setClaimMatch(match)
+    if (notification.itemId === match.lost.id) openClaim(match)
     else {
       setView('board')
-      setNotice('A possible owner match is reviewing the private verification questions.')
+      setNotice('A possible owner match is ready. Sign in to verify your email and claim it.')
     }
   }
   return <div className="detective-app">
@@ -252,9 +314,10 @@ function App() {
         <button className={view === 'board' ? 'nav-link active' : 'nav-link'} onClick={() => setView('board')}>Case board</button>
         <button className={view === 'map' ? 'nav-link active' : 'nav-link'} onClick={() => setView('map')}>Area Radar Map</button>
         <button className={view === 'reports' ? 'nav-link active' : 'nav-link'} onClick={() => setView('reports')}>All reports <span className="nav-count">{items.length}</span></button>
+        <button className="nav-link auth-nav" title={authSession?.user?.email ?? 'Sign in with email'} onClick={authSession ? signOut : () => { setPendingAuthAction(null); setAuthOpen(true) }}>{authSession ? <><UserRound size={14} />Sign out</> : <><LogIn size={14} />Email login</>}</button>
         <button className={assistantOpen ? 'nav-link assistant-nav active' : 'nav-link assistant-nav'} onClick={() => { setAssistantTab('activity'); setAssistantOpen(true) }}><Bot size={14} />AI Assistant</button>
       </nav>
-      <div className="top-actions"><span className={`server-status ${server}`}><i />{server === 'online' ? 'LIVE CASES' : server === 'loading' ? 'CONNECTING' : 'SERVER OFFLINE'}</span><div className="notification-wrap"><button className="notification-trigger" aria-label={`${unreadNotifications} unread notifications`} onClick={() => setNotificationOpen((open) => !open)}><Bell size={16} />{unreadNotifications > 0 && <span>{unreadNotifications}</span>}</button>{notificationOpen && <div className="notification-menu"><div className="notification-menu-heading"><strong>Match updates</strong><span>{unreadNotifications} new</span></div>{notifications.length ? notifications.map((notification) => <article key={notification.id} className={notification.readAt ? 'notification-row read' : 'notification-row'}><p>{notification.message}</p><button onClick={() => openNotification(notification)}>{notification.itemId === matches.find((match) => match.id === notification.matchId)?.lost.id ? 'Answer owner questions' : 'Review match'} <ArrowRight size={13} /></button></article>) : <p className="notification-empty">New match alerts for your tracked requests will appear here.</p>}</div>}</div><button className="report-button" onClick={() => openReport()}><Plus size={16} />File a report</button></div>
+      <div className="top-actions"><span className={`server-status ${server}`}><i />{server === 'online' ? 'LIVE CASES' : server === 'loading' ? 'CONNECTING' : 'SERVER OFFLINE'}</span><div className="notification-wrap"><button className="notification-trigger" aria-label={`${unreadNotifications} unread notifications`} onClick={() => setNotificationOpen((open) => !open)}><Bell size={16} />{unreadNotifications > 0 && <span>{unreadNotifications}</span>}</button>{notificationOpen && <div className="notification-menu"><div className="notification-menu-heading"><strong>Match updates</strong><span>{unreadNotifications} new</span></div>{notifications.length ? notifications.map((notification) => <article key={notification.id} className={notification.readAt ? 'notification-row read' : 'notification-row'}><p>{notification.message}</p><button onClick={() => openNotification(notification)}>{notification.itemId === matches.find((match) => match.id === notification.matchId)?.lost.id ? 'Verify claim by email' : 'Review match'} <ArrowRight size={13} /></button></article>) : <p className="notification-empty">New match alerts for your tracked requests will appear here.</p>}</div>}</div><button className="report-button" onClick={() => openReport()}><Plus size={16} />File a report</button></div>
     </header>
 
     <main id="top" className="page-content">
@@ -268,10 +331,11 @@ function App() {
       {view === 'home' ? <HomeLanding
         trackedRequests={trackedRequests}
         verifiedMatches={verifiedMatches}
+        authEmail={authSession?.user?.email}
         items={items}
         matches={matches}
         onReport={openReport}
-        onClaim={setClaimMatch}
+        onClaim={openClaim}
         onRemove={(id) => {
           const next = trackedRequests.filter((request) => request.id !== id)
           setTrackedRequests(next)
@@ -282,7 +346,7 @@ function App() {
         : view === 'reports' ? <section className="view-section"><div className="section-heading"><div><p className="eyebrow">OPEN INVESTIGATIONS</p><h2>Recent reports</h2></div><FilterTabs filter={filter} setFilter={setFilter} /></div><div className="report-grid">{visibleItems.map((item) => <ReportCard key={item.id} item={item} />)}{!visibleItems.length && <EmptyState onReport={() => setReportOpen(true)} />}</div></section>
           : <div className="dashboard-grid">
             <section className="leads-section"><div className="section-heading"><div><p className="eyebrow">THE DETECTIVE’S SHORTLIST</p><h2>Promising leads <span className="heading-count">{String(visibleMatches.length).padStart(2, '0')}</span></h2></div><FilterTabs filter={filter} setFilter={setFilter} /></div>
-              <div className="lead-list">{visibleMatches.map((match, index) => <LeadCard key={match.id} match={match} index={index} onClaim={() => setClaimMatch(match)} />)}{!visibleMatches.length && <EmptyState onReport={() => setReportOpen(true)} />}</div>
+              <div className="lead-list">{visibleMatches.map((match, index) => <LeadCard key={match.id} match={match} index={index} onClaim={() => openClaim(match)} />)}{!visibleMatches.length && <EmptyState onReport={() => setReportOpen(true)} />}</div>
               <button className="browse-link" onClick={() => setView('reports')}>Browse all reports <ArrowRight size={15} /></button>
             </section>
             <aside className="sidebar"><div className="dispatch-card"><div className="dispatch-top"><span className="dispatch-icon"><Compass size={17} /></span><span className="dispatch-label">AREA DISPATCH</span><button onClick={() => setView('map')} aria-label="Open neighborhood map"><ArrowDownRight size={16} /></button></div><h3>Downtown<br /><em>& nearby</em></h3><div className="mini-map-wrap"><LocationMap location={DEFAULT_LOCATION} markers={items} className="mini-map" /><span className="map-coordinate">47°36'35"N</span></div><div className="dispatch-foot"><span><i className="legend-dot lost-dot" />{lostCount} lost</span><span><i className="legend-dot found-dot" />{foundCount} found</span><button onClick={() => setView('map')}>Explore map <ArrowRight size={13} /></button></div></div>
@@ -290,17 +354,18 @@ function App() {
           </div>}
       <footer className="page-footer"><span>LOST & FOUND DETECTIVE CLUB</span><span>GOOD NEIGHBORS. GOOD EYES.</span></footer>
     </main>
-    {reportOpen && <ReportModal initialType={reportType} initialGuide={reportGuide} onClose={() => { setReportOpen(false); setReportGuide(null) }} onCreated={({ item, message, reporterEmail }) => { rememberRequest(item, reporterEmail); setReportOpen(false); setReportGuide(null); setNotice(message); loadCases() }} />}
-    {claimMatch && <ClaimModal match={claimMatch} onClose={() => setClaimMatch(null)} onNotice={setNotice} onVerified={rememberVerifiedMatch} />}
+    {authOpen && <AuthModal onClose={() => { setAuthOpen(false); setPendingAuthAction(null) }} onAuthenticated={completeSignIn} onNotice={setNotice} />}
+    {reportOpen && <ReportModal initialType={reportType} initialGuide={reportGuide} currentUser={authSession.user} onClose={() => { setReportOpen(false); setReportGuide(null) }} onCreated={({ item, message, reporterEmail }) => { rememberRequest(item, reporterEmail); setReportOpen(false); setReportGuide(null); setNotice(message); loadCases() }} />}
+    {claimMatch && <ClaimModal match={claimMatch} session={authSession} onClose={() => setClaimMatch(null)} onNotice={setNotice} onVerified={rememberVerifiedMatch} />}
     {handoverToken && <HandoverModal token={handoverToken} onClose={() => { setHandoverToken(null); window.history.replaceState({}, '', window.location.pathname) }} />}
     {assistantOpen && <AssistantPanel
       activeTab={assistantTab}
       setActiveTab={setAssistantTab}
       events={agentEvents}
       geminiConfigured={geminiConfigured}
-      pendingQuizzes={pendingQuizzes}
+      pendingClaims={pendingClaims}
       onClose={() => setAssistantOpen(false)}
-      onOpenQuiz={(match) => { setAssistantOpen(false); setClaimMatch(match) }}
+      onOpenClaim={(match) => { setAssistantOpen(false); openClaim(match) }}
       onStartReport={(type, guide) => { setAssistantOpen(false); openReport(type, guide) }}
     />}
     {!assistantOpen && <button className="assistant-fab" aria-label="Open AI Detective Assistant" title="AI Detective Assistant" onClick={() => { setAssistantTab('activity'); setAssistantOpen(true) }}><Bot size={25} /><Sparkles className="assistant-fab-sparkle" size={12} /><span className="assistant-live-dot" aria-label="Live status" />{unreadNotifications > 0 && <span className="assistant-unread-badge" aria-label={`${unreadNotifications} unread matches`}>{unreadNotifications > 9 ? '9+' : unreadNotifications}</span>}</button>}
@@ -308,14 +373,15 @@ function App() {
   </div>
 }
 
-function HomeLanding({ trackedRequests, verifiedMatches, items, matches, onReport, onClaim, onRemove, onOpenBoard }) {
+function HomeLanding({ trackedRequests, verifiedMatches, authEmail, items, matches, onReport, onClaim, onRemove, onOpenBoard }) {
   const requests = trackedRequests.map((request) => {
     const item = items.find((candidate) => candidate.id === request.id)
     if (!item) return { ...request, item: null, match: null, verified: false, stage: 0 }
     const match = matches.find((candidate) => candidate.lost.id === item.id || candidate.found.id === item.id)
     const verified = Boolean(match && verifiedMatches.includes(match.id))
+    const ownsRequest = Boolean(authEmail && request.email?.toLowerCase() === authEmail.toLowerCase())
     const ownerCheckApplies = item.type === 'lost'
-    return { ...request, item, match, verified, ownerCheckApplies, stage: verified ? 3 : match && ownerCheckApplies ? 2 : 1 }
+    return { ...request, item, match, verified, ownerCheckApplies, ownsRequest, stage: verified ? 3 : match && ownerCheckApplies ? 2 : 1 }
   })
 
   return <div className="home-landing">
@@ -336,7 +402,7 @@ function HomeLanding({ trackedRequests, verifiedMatches, items, matches, onRepor
       <ol className="how-steps">
         <li><span className="how-number">01</span><div><strong>File a request</strong><p>Add a photo, a few details, and the last-seen spot.</p></div></li>
         <li><span className="how-number">02</span><div><strong>We look for clues</strong><p>AI checks item details, timing, and nearby locations.</p></div></li>
-        <li><span className="how-number">03</span><div><strong>Confirm & hand over</strong><p>Answer private questions, then coordinate a return.</p></div></li>
+        <li><span className="how-number">03</span><div><strong>Confirm & hand over</strong><p>Verify your email, then coordinate a return.</p></div></li>
       </ol>
     </section>
 
@@ -344,8 +410,8 @@ function HomeLanding({ trackedRequests, verifiedMatches, items, matches, onRepor
       <div className="tracker-heading"><div><p className="eyebrow">YOUR CASES, IN ONE PLACE</p><h2 id="tracker-title">Track a request <span>{String(requests.length).padStart(2, '0')}</span></h2></div><button className="tracker-refresh" onClick={onOpenBoard}>Browse case board <ArrowRight size={14} /></button></div>
       {requests.length === 0 ? <div className="tracker-empty"><span><Compass size={18} /></span><div><strong>Your requests will show up here.</strong><p>File a Lost or Found report to start tracking its progress.</p></div></div> : <div className="tracked-list">{requests.map((request) => <article className="tracked-card" key={request.id}>
         <div className="tracked-case-head"><div className="tracked-item-summary"><span className={`tracked-type ${request.type}`}>{request.type === 'lost' ? 'LOST' : 'FOUND'}</span><div><h3>{request.item?.title ?? 'Loading your request…'}</h3><span>{request.item ? `Filed ${relativeDate(request.item.createdAt)}` : 'Checking case status'}</span></div></div><button className="remove-tracked" aria-label="Remove from my tracker" onClick={() => onRemove(request.id)}><X size={15} /></button></div>
-        <ol className="status-steps">{['Logged', 'AI Matching', 'Verification Quiz', 'Handover QR'].map((label, index) => <li key={label} className={index < request.stage ? 'complete' : index === request.stage ? 'current' : 'upcoming'}><span className="status-step-dot">{index < request.stage ? <Check size={12} /> : index + 1}</span><span className="status-step-label">{label}</span></li>)}</ol>
-        <div className="tracked-case-foot"><p>{request.verified ? 'Owner check passed. Your handover pass was generated.' : request.match && request.ownerCheckApplies ? 'A possible match is ready. Answer a few details to confirm it’s yours.' : request.match ? 'A possible owner match is ready. The claimant completes the private check.' : request.item ? 'We’re comparing your report with nearby cases. We’ll update this tracker when a lead appears.' : 'Your case status will appear here shortly.'}</p>{request.match && request.ownerCheckApplies && !request.verified && <button className="tracker-cta" onClick={() => onClaim(request.match)}>Answer verification questions <ArrowRight size={15} /></button>}{request.item?.emailAlerts !== false && <span className="alert-preference"><Mail size={12} /> Email updates enabled</span>}</div>
+        <ol className="status-steps">{['Logged', 'AI Matching', 'Email Confirmation', 'Handover QR'].map((label, index) => <li key={label} className={index < request.stage ? 'complete' : index === request.stage ? 'current' : 'upcoming'}><span className="status-step-dot">{index < request.stage ? <Check size={12} /> : index + 1}</span><span className="status-step-label">{label}</span></li>)}</ol>
+        <div className="tracked-case-foot"><p>{request.verified ? 'Email verified. Your handover pass was generated.' : request.match && request.ownerCheckApplies ? 'A possible match is ready. Verify your email to unlock the finder’s contact.' : request.match ? 'A possible owner match is ready. The claimant verifies their email.' : request.item ? 'We’re comparing your report with nearby cases. We’ll update this tracker when a lead appears.' : 'Your case status will appear here shortly.'}</p>{request.match && request.ownerCheckApplies && !request.verified && <button className="tracker-cta" onClick={() => onClaim(request.match)}>{request.ownsRequest ? 'Verify claim by email' : 'Sign in to verify claim'} <ArrowRight size={15} /></button>}{request.item?.emailAlerts !== false && <span className="alert-preference"><Mail size={12} /> Email updates enabled</span>}</div>
       </article>)}</div>}
       <p className="tracker-note">This browser remembers your tracked requests. Email alert preferences are saved with each report.</p>
     </section>
@@ -391,14 +457,14 @@ function EmptyState({ onReport }) {
   return <div className="empty-state"><span><Search size={19} /></span><h3>No leads on the board yet.</h3><p>Start a case and we’ll look for nearby matches.</p><button className="claim-button" onClick={onReport}>File the first report <ArrowRight size={14} /></button></div>
 }
 
-function ReportModal({ initialType, initialGuide, onClose, onCreated }) {
+function ReportModal({ initialType, initialGuide, currentUser, onClose, onCreated }) {
   const [step, setStep] = useState(1)
   const [type] = useState(initialType)
   const [location, setLocation] = useState(DEFAULT_LOCATION)
   const [locationQuery, setLocationQuery] = useState('')
   const [placeResults, setPlaceResults] = useState([])
   const [searchingPlaces, setSearchingPlaces] = useState(false)
-  const [form, setForm] = useState(() => ({ title: initialGuide?.suggestedTitle ?? '', description: initialGuide?.suggestedDescription ?? '', happenedAt: localDateTime(), reporterName: '', reporterEmail: '', emailAlerts: true }))
+  const [form, setForm] = useState(() => ({ title: initialGuide?.suggestedTitle ?? '', description: initialGuide?.suggestedDescription ?? '', happenedAt: localDateTime(), reporterName: '', reporterEmail: currentUser?.user?.email ?? '', emailAlerts: true }))
   const [image, setImage] = useState(initialGuide?.image ?? null)
   const [preview, setPreview] = useState(() => initialGuide?.image ? URL.createObjectURL(initialGuide.image) : '')
   const [suggestions, setSuggestions] = useState(initialGuide ?? null)
@@ -532,11 +598,11 @@ function ReportModal({ initialType, initialGuide, onClose, onCreated }) {
     data.append('emailAlerts', String(form.emailAlerts))
     if (aiDraftId.current) data.append('aiDraftId', aiDraftId.current)
     try {
-      const response = await fetch('/api/items', { method: 'POST', body: data })
+      const response = await fetch('/api/items', { method: 'POST', headers: { Authorization: `Bearer ${currentUser.token}` }, body: data })
       const result = await response.json()
       if (!response.ok) throw new Error(result.error || 'Could not file this report.')
       const message = result.analysisStatus === 'needs_api_key' ? 'Request logged. Gemini matching needs a GEMINI_API_KEY.' : result.analysisStatus === 'analysis_failed' ? 'Request logged. AI analysis could not finish, but your report is saved.' : type === 'found' ? 'Found report logged and visual details analyzed.' : 'Lost report logged. We’ll track new leads here.'
-      onCreated({ item: result.item, message, reporterEmail: form.reporterEmail })
+      onCreated({ item: result.item, message, reporterEmail: currentUser.user.email })
     } catch (submitError) {
       setError(submitError.message)
     } finally {
@@ -568,7 +634,7 @@ function ReportModal({ initialType, initialGuide, onClose, onCreated }) {
       {step === 3 && <div className="wizard-step-content">
         <div className="helper-tip review-tip"><CheckCircle2 size={16} /><p><strong>One last look.</strong> Your description is public; owner-only details on Found reports stay hidden until verification.</p></div>
         <article className="review-card"><div className="review-image">{preview && <img src={preview} alt="Your item" />}<span className={`type-tag ${type}-tag`}>{type.toUpperCase()}</span></div><div className="review-copy"><span className="eyebrow">REQUEST SUMMARY</span><h3>{form.title || 'Untitled item'}</h3><p>{form.description || 'No description added.'}</p><div><MapPin size={13} /> {location[0].toFixed(4)}, {location[1].toFixed(4)}</div><div><Clock3 size={13} /> {new Date(form.happenedAt).toLocaleString()}</div></div></article>
-        <div className="review-contact"><div className="form-grid"><Field name="reporterName" label="Your name" placeholder="Name" maxLength="100" required value={form.reporterName} onChange={(event) => updateField('reporterName', event.target.value)} /><Field name="reporterEmail" label="Email for updates" type="email" placeholder="you@example.com" maxLength="200" required value={form.reporterEmail} onChange={(event) => updateField('reporterEmail', event.target.value)} /></div>
+        <div className="review-contact"><div className="form-grid"><Field name="reporterName" label="Your name" placeholder="Name" maxLength="100" required value={form.reporterName} onChange={(event) => updateField('reporterName', event.target.value)} /><Field name="reporterEmail" label="Signed-in email for updates" type="email" value={form.reporterEmail} readOnly /></div>
           <label className="email-alert-toggle"><input type="checkbox" checked={form.emailAlerts} onChange={(event) => updateField('emailAlerts', event.target.checked)} /><span><Mail size={15} /><strong>Email me when my request changes</strong><small>We’ll save this alert preference with your request.</small></span></label>
         </div>
         <p className="email-delivery-note">Email preferences are saved. Sending notifications requires an email provider to be configured.</p>
@@ -589,7 +655,7 @@ function Field({ name, label, wide, textarea, ...props }) {
   return <label className={`field-label ${wide ? 'wide' : ''}`}>{label}<Control name={name} {...props} /></label>
 }
 
-function AssistantPanel({ activeTab, setActiveTab, events, geminiConfigured, pendingQuizzes, onClose, onOpenQuiz, onStartReport }) {
+function AssistantPanel({ activeTab, setActiveTab, events, geminiConfigured, pendingClaims, onClose, onOpenClaim, onStartReport }) {
   const [guideType, setGuideType] = useState('lost')
   const [description, setDescription] = useState('')
   const [image, setImage] = useState(null)
@@ -630,7 +696,7 @@ function AssistantPanel({ activeTab, setActiveTab, events, geminiConfigured, pen
 
   const tabs = [
     { id: 'activity', label: 'Live activity', icon: Activity },
-    { id: 'quizzes', label: 'Quizzes', icon: ShieldCheck, count: pendingQuizzes.length },
+    { id: 'claims', label: 'Claims', icon: ShieldCheck, count: pendingClaims.length },
     { id: 'guider', label: 'AI Guider', icon: Sparkles },
   ]
 
@@ -640,64 +706,126 @@ function AssistantPanel({ activeTab, setActiveTab, events, geminiConfigured, pen
       <nav className="assistant-tabs" aria-label="Assistant tools">{tabs.map(({ id, label, icon: Icon, count }) => <button key={id} className={activeTab === id ? 'selected' : ''} onClick={() => setActiveTab(id)}><Icon size={14} />{label}{count > 0 && <span>{count}</span>}</button>)}</nav>
       <div className="assistant-panel-body">
         {activeTab === 'activity' && <section className="assistant-activity"><div className="assistant-section-title"><div><p className="eyebrow">AUTONOMOUS DETECTIVE</p><h3>Scan activity</h3></div><span className={geminiConfigured ? 'agent-state active' : 'agent-state'}><i />{geminiConfigured ? 'LIVE' : 'STANDBY'}</span></div><p className="assistant-intro">Recent status from report scans, candidate matching, and verification handoffs.</p><div className="agent-log-list">{events.length ? [...events].reverse().map((entry) => <article className={`agent-log ${entry.eventType}`} key={entry.id}><span className="agent-log-mark"><Activity size={13} /></span><div><p>{entry.message}</p><time>{new Date(entry.createdAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</time></div></article>) : <div className="assistant-empty"><Activity size={20} /><strong>Waiting for agent activity</strong><p>New scans will appear here as reports are submitted.</p></div>}</div><p className="assistant-live-note"><span /> Updates every few seconds</p></section>}
-        {activeTab === 'quizzes' && <section className="assistant-quizzes"><div className="assistant-section-title"><div><p className="eyebrow">OWNER VERIFICATION</p><h3>Pending quizzes</h3></div><span className="quiz-count">{pendingQuizzes.length}</span></div><p className="assistant-intro">Jump back into an ownership check for a likely match.</p>{pendingQuizzes.length ? pendingQuizzes.map(({ item, match }) => <article className="pending-quiz-card" key={match.id}><div className="quiz-card-top"><span className="quiz-kicker"><ShieldCheck size={13} /> QUIZ READY</span><span>{match.score}% match</span></div><strong>{item.title}</strong><p>Possible match: {match.found.title}</p><button className="assistant-primary" onClick={() => onOpenQuiz(match)}>Continue ownership quiz <ArrowRight size={14} /></button></article>) : <div className="assistant-empty"><ShieldCheck size={20} /><strong>No quizzes waiting</strong><p>When a report matches one of your tracked Lost items, its quiz appears here.</p></div>}</section>}
+        {activeTab === 'claims' && <section className="assistant-claims"><div className="assistant-section-title"><div><p className="eyebrow">EMAIL OWNERSHIP CHECK</p><h3>Pending claims</h3></div><span className="claim-count">{pendingClaims.length}</span></div><p className="assistant-intro">Verify your signed-in email to unlock the finder’s contact and handover QR.</p>{pendingClaims.length ? pendingClaims.map(({ item, match }) => <article className="pending-claim-card" key={match.id}><div className="claim-card-top"><span className="claim-kicker"><ShieldCheck size={13} /> OTP READY</span><span>{match.score}% match</span></div><strong>{item.title}</strong><p>Possible match: {match.found.title}</p><button className="assistant-primary" onClick={() => onOpenClaim(match)}>Verify claim by email <ArrowRight size={14} /></button></article>) : <div className="assistant-empty"><ShieldCheck size={20} /><strong>No claims waiting</strong><p>Sign in and track a Lost report. Email verification appears here when a match is found.</p></div>}</section>}
         {activeTab === 'guider' && <section className="assistant-guider"><div className="assistant-section-title"><div><p className="eyebrow">REPORT COMPANION</p><h3>Ask the AI Guider</h3></div><Sparkles size={16} /></div><p className="assistant-intro">Describe what you lost or found. I’ll suggest clearer report details and one helpful follow-up.</p><div className="assistant-type-switch"><button className={guideType === 'lost' ? 'selected lost-selected' : ''} onClick={() => { setGuideType('lost'); setGuideResult(null) }}>I Lost Something</button><button className={guideType === 'found' ? 'selected found-selected' : ''} onClick={() => { setGuideType('found'); setGuideResult(null) }}>I Found Something</button></div><form className="assistant-guide-form" onSubmit={askGuide}><label className="assistant-input-label">What do you know so far?<textarea value={description} onChange={(event) => setDescription(event.target.value)} rows="4" maxLength="1200" placeholder={guideType === 'lost' ? 'A navy bag left on the bus near Capitol Hill…' : 'A small wallet found near the market entrance…'} /></label><label className="assistant-photo-pick"><ImagePlus size={15} /><span>{image ? image.name : 'Add a photo for visual suggestions'}</span><input type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => setImage(event.target.files?.[0] ?? null)} /></label>{error && <p className="assistant-error" role="alert">{error}</p>}<button className="assistant-primary" type="submit" disabled={busy}>{busy ? 'Thinking…' : 'Ask for guidance'} <Send size={14} /></button></form>{guideResult && <article className="guide-answer"><div className="guide-answer-label"><Sparkles size={14} /> SUGGESTED REPORT</div><strong>{guideResult.suggestedTitle || 'Item details'}</strong><p>{guideResult.suggestedDescription}</p><div className="guide-tip"><span>ONE HELPFUL TIP</span><p>{guideResult.clarifyingTip}</p></div><button className="assistant-primary" onClick={() => onStartReport(guideType, guideResult)}>Continue in report wizard <ArrowRight size={14} /></button></article>}</section>}
       </div>
     </aside>
   </div>
 }
 
-function ClaimModal({ match, onClose, onNotice, onVerified }) {
-  const [step, setStep] = useState('intro')
-  const [claimId, setClaimId] = useState('')
-  const [questions, setQuestions] = useState([])
-  const [index, setIndex] = useState(0)
-  const [answer, setAnswer] = useState('')
-  const [feedback, setFeedback] = useState(null)
+function AuthModal({ onClose, onAuthenticated, onNotice }) {
+  const [step, setStep] = useState('email')
+  const [email, setEmail] = useState('')
+  const [code, setCode] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function sendCode(event) {
+    event.preventDefault()
+    setBusy(true)
+    setError('')
+    try {
+      const response = await fetch('/api/auth/send-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, purpose: 'login' }),
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || 'Could not send a sign-in code.')
+      setStep('code')
+      if (result.demoOtp) onNotice(`Local demo OTP for ${email}: ${result.demoOtp}`)
+    } catch (sendError) {
+      setError(sendError.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function verifyCode(event) {
+    event.preventDefault()
+    setBusy(true)
+    setError('')
+    try {
+      const response = await fetch('/api/auth/verify-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, purpose: 'login', code }),
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || 'Could not verify that code.')
+      onAuthenticated(result)
+    } catch (verifyError) {
+      setError(verifyError.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}><section className="claim-modal auth-modal" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+    <div className="claim-topline"><span><Mail size={15} /> EMAIL VERIFICATION</span><button className="icon-button" onClick={onClose} aria-label="Close sign in"><X size={19} /></button></div>
+    <div className="claim-icon"><ShieldCheck size={22} /></div>
+    {step === 'email' ? <><p className="eyebrow">ONE-TIME SIGN IN</p><h2 id="auth-title">Your email,<br /><em>your case file.</em></h2><p className="claim-explainer">Sign in with a six-digit email code before filing reports or claiming a match.</p><form className="claim-form" onSubmit={sendCode}><Field name="email" label="Email address" type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com" autoComplete="email" required />{error && <p className="form-error" role="alert">{error}</p>}<button className="submit-button full-button" disabled={busy}>{busy ? 'Sending code…' : 'Email me a sign-in code'} <ArrowRight size={15} /></button></form></> : <><p className="eyebrow">CODE SENT TO {email.toUpperCase()}</p><h2 id="auth-title">Check your<br /><em>inbox.</em></h2><p className="claim-explainer">Enter the six-digit code. It expires in five minutes.</p><form className="claim-form" onSubmit={verifyCode}><Field name="code" label="6-digit verification code" type="text" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength="6" value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="000000" required />{error && <p className="form-error" role="alert">{error}</p>}<button className="submit-button full-button" disabled={busy}>{busy ? 'Verifying…' : 'Verify and sign in'} <Check size={15} /></button><button type="button" className="cancel-button full-button" onClick={() => { setStep('email'); setCode(''); setError('') }}>Use a different email</button></form></>}
+  </section></div>
+}
+
+function ClaimModal({ match, session, onClose, onNotice, onVerified }) {
+  const [step, setStep] = useState('ready')
+  const [code, setCode] = useState('')
+  const [demoOtp, setDemoOtp] = useState('')
   const [result, setResult] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
-  async function begin(event) {
-    event.preventDefault()
+  async function sendClaimCode() {
     setBusy(true)
     setError('')
-    const form = new FormData(event.currentTarget)
     try {
-      const response = await fetch('/api/claims', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ matchId: match.id, claimantName: form.get('claimantName'), claimantEmail: form.get('claimantEmail') }) })
+      const response = await fetch('/api/auth/send-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.token}` },
+        body: JSON.stringify({ purpose: 'claim', matchId: match.id }),
+      })
       const data = await response.json()
-      if (!response.ok) throw new Error(data.error || 'Could not start verification.')
-      setClaimId(data.claimId)
-      setQuestions(data.questions)
-      setStep('questions')
-    } catch (startError) { setError(startError.message) } finally { setBusy(false) }
+      if (!response.ok) throw new Error(data.error || 'Could not send a claim code.')
+      setStep('verify')
+      if (data.demoOtp) {
+        setDemoOtp(data.demoOtp)
+        onNotice(`Local demo claim OTP: ${data.demoOtp}`)
+      }
+    } catch (sendError) {
+      setError(sendError.message)
+    } finally {
+      setBusy(false)
+    }
   }
 
-  async function submitAnswer(event) {
+  async function verifyClaim(event) {
     event.preventDefault()
     setBusy(true)
     setError('')
     try {
-      const response = await fetch(`/api/claims/${claimId}/answer`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ answer }) })
+      const response = await fetch('/api/auth/verify-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.token}` },
+        body: JSON.stringify({ purpose: 'claim', matchId: match.id, code }),
+      })
       const data = await response.json()
-      if (!response.ok) throw new Error(data.error || 'Could not submit that answer.')
-      setFeedback(data.correct)
+      if (!response.ok) throw new Error(data.error || 'Could not verify this claim.')
       setResult(data)
-      setAnswer('')
-      if (data.complete) {
-        setStep(data.passed ? 'passed' : 'failed')
-        if (data.passed) onVerified(match.id)
-      }
-      else setIndex((current) => current + 1)
-    } catch (answerError) { setError(answerError.message) } finally { setBusy(false) }
+      setStep('verified')
+      onVerified(match.id)
+    } catch (verifyError) {
+      setError(verifyError.message)
+    } finally {
+      setBusy(false)
+    }
   }
 
   return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}><section className="claim-modal" role="dialog" aria-modal="true" aria-labelledby="claim-title">
-    <div className="claim-topline"><span><ShieldCheck size={15} /> PRIVATE OWNER CHECK</span><button className="icon-button" onClick={onClose} aria-label="Close"><X size={19} /></button></div>
-    {step === 'intro' && <><div className="claim-icon"><MessageCircleMore size={22} /></div><p className="eyebrow">A FEW DETAILS ONLY THE OWNER KNOWS</p><h2 id="claim-title">Let’s confirm<br /><em>it’s really yours.</em></h2><p className="claim-explainer">Three quick questions about <strong>{match.found.title}</strong>. Get two right and we’ll connect you with the finder.</p><form className="claim-form" onSubmit={begin}><Field name="claimantName" label="Your name" placeholder="Name" maxLength="100" required /><Field name="claimantEmail" label="Your email" type="email" placeholder="you@example.com" maxLength="200" required />{error && <p className="form-error">{error}</p>}<button className="submit-button full-button" disabled={busy}>{busy ? 'Preparing questions…' : 'Begin owner check'} <ArrowRight size={15} /></button></form><p className="private-footnote"><ShieldCheck size={13} /> Your answers stay private and won’t be shown to the finder.</p></>}
-    {step === 'questions' && <><div className="question-progress"><span>DETAIL {String(index + 1).padStart(2, '0')} / 03</span><div>{questions.map((_, i) => <i key={i} className={i <= index ? 'filled' : ''} />)}</div><span>{result?.correctCount ?? 0} RIGHT</span></div><div className="claim-icon question-icon"><MessageCircleMore size={22} /></div><p className="eyebrow">OWNER CHECK · {match.found.title.toUpperCase()}</p><h2 id="claim-title" className="question-title">{questions[index]}</h2><form className="claim-form answer-form" onSubmit={submitAnswer}><Field name="answer" label="Your answer" value={answer} onChange={(event) => { setAnswer(event.target.value); setFeedback(null) }} placeholder="Type what you remember…" maxLength="500" required />{feedback !== null && <p className={`answer-feedback ${feedback ? 'correct' : 'incorrect'}`}>{feedback ? <><Check size={14} /> That sounds right.</> : 'Not quite. Keep going; you have more details.'}</p>}{error && <p className="form-error">{error}</p>}<button className="submit-button full-button" disabled={busy}>{busy ? 'Checking…' : index === 2 ? 'Finish owner check' : 'Next detail'} <ArrowRight size={15} /></button></form><p className="private-footnote"><ShieldCheck size={13} /> {3 - index} {3 - index === 1 ? 'question' : 'questions'} remaining</p></>}
-    {step === 'passed' && <><div className="success-seal"><CheckCircle2 size={27} /></div><p className="eyebrow">OWNER CHECK PASSED · {result.correctCount}/3</p><h2 id="claim-title">Case looking<br /><em>good.</em></h2><p className="claim-explainer">You got enough details right. Here’s how to reach the finder and arrange a handover.</p><div className="contact-reveal"><span className="contact-label">YOUR FINDER</span><strong>{result.contact.name}</strong><a href={`mailto:${result.contact.email}`}>{result.contact.email}</a></div><div className="qr-reveal"><img src={result.handoverQr} alt="Temporary handover QR code" /><div><span className="contact-label">HANDOVER PASS</span><strong>Good for 24 hours</strong><p>Show this code when you meet to confirm handover.</p></div></div><button className="submit-button full-button" onClick={() => { onNotice('Verified. Coordinate a safe public handover with the finder.'); onClose() }}>Done <Check size={15} /></button></>}
-    {step === 'failed' && <><div className="failed-seal"><X size={24} /></div><p className="eyebrow">OWNER CHECK COMPLETE · {result.correctCount}/3</p><h2 id="claim-title">We couldn’t<br /><em>confirm this one.</em></h2><p className="claim-explainer">For the finder’s privacy, contact details stay hidden unless at least two details match.</p><button className="submit-button full-button" onClick={onClose}>Back to case board <ArrowLeft size={15} /></button></>}
+    <div className="claim-topline"><span><ShieldCheck size={15} /> EMAIL CLAIM VERIFICATION</span><button className="icon-button" onClick={onClose} aria-label="Close claim verification"><X size={19} /></button></div>
+    {step === 'ready' && <><div className="claim-icon"><Mail size={22} /></div><p className="eyebrow">VERIFY YOUR SIGNED-IN EMAIL</p><h2 id="claim-title">Confirm this<br /><em>match is yours.</em></h2><p className="claim-explainer">We’ll send a one-time code to <strong>{session.user.email}</strong>. Once verified, the finder’s contact and a handover QR unlock.</p><p className="claim-explainer"><strong>{match.lost.title}</strong> may match <strong>{match.found.title}</strong>.</p>{error && <p className="form-error" role="alert">{error}</p>}<button className="submit-button full-button" onClick={sendClaimCode} disabled={busy}>{busy ? 'Sending code…' : 'Send claim verification code'} <ArrowRight size={15} /></button><p className="private-footnote"><ShieldCheck size={13} /> Your signed-in account email verifies the claim.</p></>}
+    {step === 'verify' && <><div className="claim-icon"><ShieldCheck size={22} /></div><p className="eyebrow">CODE SENT TO {session.user.email.toUpperCase()}</p><h2 id="claim-title">Enter your<br /><em>six-digit code.</em></h2><p className="claim-explainer">This code expires in five minutes.</p><form className="claim-form" onSubmit={verifyClaim}><Field name="claimCode" label="Email verification code" type="text" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength="6" value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="000000" required />{demoOtp && <p className="demo-otp-note">Local demo code is shown in the notification toast.</p>}{error && <p className="form-error" role="alert">{error}</p>}<button className="submit-button full-button" disabled={busy}>{busy ? 'Verifying…' : 'Verify and unlock handover'} <Check size={15} /></button><button type="button" className="cancel-button full-button" onClick={() => { setStep('ready'); setCode(''); setError('') }}>Send a new code</button></form></>}
+    {step === 'verified' && <><div className="success-seal"><CheckCircle2 size={27} /></div><p className="eyebrow">EMAIL VERIFIED</p><h2 id="claim-title">You’re connected<br /><em>to the finder.</em></h2><p className="claim-explainer">Arrange a safe public handover with the person who found <strong>{match.found.title}</strong>.</p><div className="contact-reveal"><span className="contact-label">YOUR FINDER</span><strong>{result.contact.name}</strong><a href={`mailto:${result.contact.email}`}>{result.contact.email}</a></div><div className="qr-reveal"><img src={result.handoverQr} alt="Temporary handover QR code" /><div><span className="contact-label">HANDOVER PASS</span><strong>Good for 24 hours</strong><p>Show this code when the item is returned.</p></div></div><button className="submit-button full-button" onClick={() => { onNotice('Email verified. Coordinate a safe public handover with the finder.'); onClose() }}>Done <Check size={15} /></button></>}
   </section></div>
 }
 

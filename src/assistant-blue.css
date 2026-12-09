@@ -57,11 +57,11 @@
 .assistant-empty { border-color: #bfdbfe; background: #f8fbff; color: #0891b2; }
 .assistant-empty strong { color: #0f172a; }
 .assistant-empty p { color: #64748b; }
-.quiz-count { color: #1d4ed8; border-color: #bfdbfe; background: #eff6ff; }
-.pending-quiz-card { border-color: #bfdbfe; background: #fff; box-shadow: 0 3px 12px rgba(30, 64, 175, .06); }
-.quiz-card-top { color: #0891b2; }
-.pending-quiz-card > strong { color: #0f172a; }
-.pending-quiz-card > p { color: #64748b; }
+.claim-count { color: #1d4ed8; border-color: #bfdbfe; background: #eff6ff; }
+.pending-claim-card { border-color: #bfdbfe; background: #fff; box-shadow: 0 3px 12px rgba(30, 64, 175, .06); }
+.claim-card-top { color: #0891b2; }
+.pending-claim-card > strong { color: #0f172a; }
+.pending-claim-card > p { color: #64748b; }
 .assistant-primary { border-color: #3b82f6; background: linear-gradient(110deg, #2563eb, #0891b2); color: #fff; }
 .assistant-primary:hover { background: linear-gradient(110deg, #1d4ed8, #0e7490); }
 .assistant-type-switch { border-color: #dbeafe; background: #f1f5f9; }

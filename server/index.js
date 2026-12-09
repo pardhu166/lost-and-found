@@ -1,11 +1,12 @@
 import 'dotenv/config'
-import { randomUUID, createHash, randomBytes } from 'node:crypto'
+import { randomUUID, createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto'
 import { readFileSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
 import express from 'express'
 import cors from 'cors'
 import multer from 'multer'
 import QRCode from 'qrcode'
+import nodemailer from 'nodemailer'
 import { GoogleGenAI } from '@google/genai'
 import { database } from './database.js'
 import { getPublicMatches, refreshMatches } from './matching.js'
@@ -14,6 +15,15 @@ import { logAgentEvent } from './agentEvents.js'
 
 const app = express()
 const port = Number(process.env.PORT ?? 3001)
+const jwtSecret = process.env.JWT_SECRET || randomBytes(32).toString('hex')
+const jwtLifetimeSeconds = 7 * 24 * 60 * 60
+const smtpConfigured = Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS && process.env.SMTP_FROM)
+const mailTransport = smtpConfigured ? nodemailer.createTransport({
+  host: process.env.SMTP_HOST,
+  port: Number(process.env.SMTP_PORT ?? 587),
+  secure: Number(process.env.SMTP_PORT ?? 587) === 465,
+  auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
+}) : null
 const uploadDirectory = path.resolve('uploads')
 mkdirSync(uploadDirectory, { recursive: true })
 const geocodeCache = new Map()
@@ -51,6 +61,66 @@ const suggestionUpload = multer({
 app.use(cors({ origin: process.env.CLIENT_ORIGIN ?? 'http://localhost:5173' }))
 app.use(express.json({ limit: '1mb' }))
 app.use('/uploads', express.static(uploadDirectory))
+
+function normalizedEmail(value) {
+  return String(value ?? '').trim().toLowerCase()
+}
+
+function validEmail(value) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)
+}
+
+function signSession(email) {
+  const now = Math.floor(Date.now() / 1000)
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url')
+  const payload = Buffer.from(JSON.stringify({ sub: email, email, iat: now, exp: now + jwtLifetimeSeconds })).toString('base64url')
+  const unsigned = `${header}.${payload}`
+  const signature = createHmac('sha256', jwtSecret).update(unsigned).digest('base64url')
+  return { token: `${unsigned}.${signature}`, expiresAt: new Date((now + jwtLifetimeSeconds) * 1000).toISOString() }
+}
+
+function sessionFromRequest(request) {
+  const authorization = request.headers.authorization ?? ''
+  const token = authorization.startsWith('Bearer ') ? authorization.slice(7) : ''
+  const parts = token.split('.')
+  if (parts.length !== 3) return null
+  const unsigned = `${parts[0]}.${parts[1]}`
+  const expected = createHmac('sha256', jwtSecret).update(unsigned).digest()
+  let actual
+  try {
+    actual = Buffer.from(parts[2], 'base64url')
+  } catch {
+    return null
+  }
+  if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return null
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'))
+    if (!payload.email || !Number.isFinite(payload.exp) || payload.exp <= Date.now() / 1000) return null
+    return { email: normalizedEmail(payload.email) }
+  } catch {
+    return null
+  }
+}
+
+function requireAuth(request, response, next) {
+  const session = sessionFromRequest(request)
+  if (!session) return response.status(401).json({ error: 'Sign in with your email to continue.' })
+  request.user = session
+  next()
+}
+
+function otpHash(email, purpose, matchId, code) {
+  return createHmac('sha256', jwtSecret).update(`${email}:${purpose}:${matchId ?? ''}:${code}`).digest('hex')
+}
+
+function findClaimMatch(matchId, email) {
+  return database.prepare(`
+    SELECT matches.*, lost.reporter_email AS owner_email
+    FROM matches
+    JOIN items AS lost ON lost.id = matches.lost_id
+    WHERE matches.id = ? AND lower(lost.reporter_email) = ?
+  `).get(matchId, email)
+}
 
 function publicItem(row) {
   return {
@@ -135,28 +205,127 @@ async function analyzeImage(imageBuffer, mimeType, title, description, includeDe
   }
 }
 
-function normalizeAnswer(value) {
-  return String(value).toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9 ]/g, ' ').trim().replace(/\s+/g, ' ')
-}
-
-function isCorrectAnswer(answer, detail) {
-  const normalizedAnswer = normalizeAnswer(answer)
-  if (!normalizedAnswer) return false
-  const candidates = detail.acceptedAnswers?.length ? detail.acceptedAnswers : [detail.detail]
-  return candidates.some((candidate) => {
-    const normalizedCandidate = normalizeAnswer(candidate)
-    if (normalizedCandidate.includes(normalizedAnswer) && normalizedAnswer.split(' ').length >= 2) return true
-    if (normalizedAnswer.includes(normalizedCandidate)) return true
-    const answerWords = new Set(normalizedAnswer.split(' ').filter((word) => word.length > 2))
-    const candidateWords = new Set(normalizedCandidate.split(' ').filter((word) => word.length > 2))
-    if (answerWords.size < 2 || !candidateWords.size) return false
-    const shared = [...answerWords].filter((word) => candidateWords.has(word)).length
-    return shared / candidateWords.size >= 0.6
-  })
-}
-
 app.get('/api/health', (_request, response) => response.json({ ok: true }))
+
+app.get('/api/auth/me', requireAuth, (request, response) => {
+  response.json({ user: { email: request.user.email } })
+})
+
+app.post('/api/auth/send-otp', async (request, response) => {
+  const purpose = request.body.purpose === 'claim' ? 'claim' : 'login'
+  const session = purpose === 'claim' ? sessionFromRequest(request) : null
+  if (purpose === 'claim' && !session) return response.status(401).json({ error: 'Sign in before verifying a claim.' })
+  const email = purpose === 'claim' ? session.email : normalizedEmail(request.body.email)
+  const matchId = purpose === 'claim' ? String(request.body.matchId ?? '') : null
+  if (!validEmail(email)) return response.status(400).json({ error: 'Enter a valid email address.' })
+  if (purpose === 'claim' && !findClaimMatch(matchId, email)) {
+    return response.status(403).json({ error: 'This account does not own the Lost report for that match.' })
+  }
+
+  const recentCount = database.prepare(`
+    SELECT COUNT(*) AS count FROM auth_otps
+    WHERE email = ? AND purpose = ? AND created_at >= ?
+  `).get(email, purpose, new Date(Date.now() - 15 * 60 * 1000).toISOString()).count
+  if (recentCount >= 5) return response.status(429).json({ error: 'Too many codes requested. Try again in 15 minutes.' })
+
+  const now = new Date().toISOString()
+  database.prepare(`
+    UPDATE auth_otps SET consumed_at = ?
+    WHERE email = ? AND purpose = ? AND consumed_at IS NULL
+      AND ((match_id = ?) OR (match_id IS NULL AND ? IS NULL))
+  `).run(now, email, purpose, matchId, matchId)
+  const otpId = randomUUID()
+  const code = String(randomInt(100000, 1000000))
+  const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString()
+  database.prepare(`
+    INSERT INTO auth_otps (id, email, purpose, match_id, code_hash, expires_at, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(otpId, email, purpose, matchId, otpHash(email, purpose, matchId, code), expiresAt, now)
+
+  if (mailTransport) {
+    try {
+      await mailTransport.sendMail({
+        from: process.env.SMTP_FROM,
+        to: email,
+        subject: purpose === 'claim' ? 'Confirm your Lost & Found claim' : 'Your Lost & Found sign-in code',
+        text: `Your verification code is ${code}. It expires in 5 minutes. If you did not request it, you can ignore this message.`,
+      })
+    } catch (error) {
+      database.prepare('UPDATE auth_otps SET consumed_at = ? WHERE id = ?').run(new Date().toISOString(), otpId)
+      console.error('OTP email delivery failed:', error.message)
+      return response.status(502).json({ error: 'Could not deliver the verification email. Try again shortly.' })
+    }
+    return response.json({ sent: true, expiresInSeconds: 300, delivery: 'email' })
+  }
+
+  if (process.env.NODE_ENV === 'production') {
+    database.prepare('UPDATE auth_otps SET consumed_at = ? WHERE id = ?').run(new Date().toISOString(), otpId)
+    return response.status(503).json({ error: 'Email delivery is not configured.' })
+  }
+
+  console.info(`Local demo OTP issued for ${email} (${purpose}).`)
+  response.json({ sent: true, expiresInSeconds: 300, delivery: 'demo', demoOtp: code })
+})
+
+app.post('/api/auth/verify-otp', async (request, response) => {
+  const purpose = request.body.purpose === 'claim' ? 'claim' : 'login'
+  const session = purpose === 'claim' ? sessionFromRequest(request) : null
+  if (purpose === 'claim' && !session) return response.status(401).json({ error: 'Sign in before verifying a claim.' })
+  const email = purpose === 'claim' ? session.email : normalizedEmail(request.body.email)
+  const matchId = purpose === 'claim' ? String(request.body.matchId ?? '') : null
+  const code = String(request.body.code ?? '').replace(/\D/g, '').slice(0, 6)
+  if (!validEmail(email) || code.length !== 6) return response.status(400).json({ error: 'Enter the 6-digit code sent to your email.' })
+  if (purpose === 'claim' && !findClaimMatch(matchId, email)) {
+    return response.status(403).json({ error: 'This account does not own the Lost report for that match.' })
+  }
+
+  const otp = database.prepare(`
+    SELECT * FROM auth_otps
+    WHERE email = ? AND purpose = ? AND consumed_at IS NULL
+      AND ((match_id = ?) OR (match_id IS NULL AND ? IS NULL))
+    ORDER BY created_at DESC LIMIT 1
+  `).get(email, purpose, matchId, matchId)
+  if (!otp || Date.parse(otp.expires_at) <= Date.now()) {
+    return response.status(400).json({ error: 'That code has expired. Request a new one.' })
+  }
+  if (otp.attempts >= 5) return response.status(429).json({ error: 'Too many incorrect codes. Request a new one.' })
+
+  const actualHash = Buffer.from(otpHash(email, purpose, matchId, code), 'hex')
+  const expectedHash = Buffer.from(otp.code_hash, 'hex')
+  if (actualHash.length !== expectedHash.length || !timingSafeEqual(actualHash, expectedHash)) {
+    database.prepare('UPDATE auth_otps SET attempts = attempts + 1 WHERE id = ?').run(otp.id)
+    return response.status(400).json({ error: 'That code does not match. Check it and try again.' })
+  }
+  database.prepare('UPDATE auth_otps SET consumed_at = ? WHERE id = ?').run(new Date().toISOString(), otp.id)
+
+  if (purpose === 'login') {
+    const signed = signSession(email)
+    return response.json({ token: signed.token, expiresAt: signed.expiresAt, user: { email } })
+  }
+
+  const match = database.prepare('SELECT * FROM matches WHERE id = ?').get(matchId)
+  const found = database.prepare('SELECT reporter_name, reporter_email FROM items WHERE id = ?').get(match.found_id)
+  const claimId = randomUUID()
+  const handoverToken = randomBytes(24).toString('base64url')
+  const handoverExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
+  database.prepare(`
+    INSERT INTO claims (
+      id, match_id, claimant_email, status, handover_token_hash, expires_at, created_at
+    ) VALUES (?, ?, ?, 'verified', ?, ?, ?)
+  `).run(
+    claimId, matchId, email,
+    createHash('sha256').update(handoverToken).digest('hex'),
+    handoverExpiresAt, new Date().toISOString(),
+  )
+  const handoverUrl = `${process.env.PUBLIC_APP_URL ?? 'http://localhost:5173'}/?handover=${encodeURIComponent(handoverToken)}`
+  const handoverQr = await QRCode.toDataURL(handoverUrl, { errorCorrectionLevel: 'M', margin: 1, width: 220 })
+  return response.json({
+    verified: true,
+    contact: { name: found.reporter_name, email: found.reporter_email },
+    handoverQr,
+    expiresAt: handoverExpiresAt,
+  })
+})
 
 app.get('/api/agent/events', (_request, response) => {
   const events = database.prepare(`
@@ -323,8 +492,9 @@ app.post('/api/analyze-image', suggestionUpload.single('image'), async (request,
   }
 })
 
-app.post('/api/items', upload.single('image'), async (request, response) => {
-  const { type, title, description, happenedAt, latitude, longitude, reporterName, reporterEmail, emailAlerts, aiDraftId } = request.body
+app.post('/api/items', requireAuth, upload.single('image'), async (request, response) => {
+  const { type, title, description, happenedAt, latitude, longitude, reporterName, emailAlerts, aiDraftId } = request.body
+  const reporterEmail = request.user.email
   const parsedDate = Date.parse(happenedAt)
   const lat = Number(latitude)
   const lng = Number(longitude)
@@ -335,8 +505,8 @@ app.post('/api/items', upload.single('image'), async (request, response) => {
   if (!Number.isFinite(parsedDate) || !Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180) {
     return response.status(400).json({ error: 'Enter a valid time and map location.' })
   }
-  if (!reporterName?.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(reporterEmail ?? '')) {
-    return response.status(400).json({ error: 'Enter your name and a valid email address.' })
+  if (!reporterName?.trim()) {
+    return response.status(400).json({ error: 'Enter your name.' })
   }
 
   let draft = aiDraftId
@@ -388,83 +558,6 @@ app.post('/api/items', upload.single('image'), async (request, response) => {
     logAgentEvent('local_scan', `New ${type.toUpperCase()} report “${title.trim()}” logged. Add GEMINI_API_KEY to enable autonomous AI scanning.`)
     refreshMatches()
   }
-})
-
-app.post('/api/claims', (request, response) => {
-  const { matchId, claimantName, claimantEmail } = request.body
-  const match = database.prepare('SELECT * FROM matches WHERE id = ?').get(matchId)
-  if (!match) return response.status(404).json({ error: 'That match is no longer available.' })
-  if (!claimantName?.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(claimantEmail ?? '')) {
-    return response.status(400).json({ error: 'Enter your name and a valid email address.' })
-  }
-  const recentAttempts = database.prepare(`
-    SELECT COUNT(*) AS count FROM claims
-    WHERE match_id = ? AND lower(claimant_email) = lower(?)
-      AND created_at >= ?
-  `).get(matchId, claimantEmail.trim(), new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()).count
-  if (recentAttempts >= 3) return response.status(429).json({ error: 'Too many verification attempts. Try again tomorrow.' })
-  const found = database.prepare('SELECT * FROM items WHERE id = ?').get(match.found_id)
-  const details = JSON.parse(found.secret_details_json)
-  if (details.length !== 3) {
-    return response.status(409).json({ error: 'This report is not ready for verification yet. The finder may need to add a Gemini API key and re-report the item.' })
-  }
-
-  const id = randomUUID()
-  const questions = details.map((detail) => detail.question)
-  database.prepare(`
-    INSERT INTO claims (id, match_id, claimant_name, claimant_email, questions_json, expected_details_json, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(id, matchId, claimantName.trim(), claimantEmail.trim(), JSON.stringify(questions), JSON.stringify(details), new Date().toISOString())
-  response.status(201).json({ claimId: id, questions })
-})
-
-app.post('/api/claims/:id/answer', async (request, response) => {
-  const claim = database.prepare('SELECT * FROM claims WHERE id = ?').get(request.params.id)
-  if (!claim || claim.status !== 'pending') return response.status(404).json({ error: 'This verification session is unavailable.' })
-  const answers = JSON.parse(claim.answers_json)
-  const details = JSON.parse(claim.expected_details_json)
-  if (answers.length >= details.length) return response.status(409).json({ error: 'All verification questions have been answered.' })
-  const answer = String(request.body.answer ?? '').trim().slice(0, 500)
-  if (!answer) return response.status(400).json({ error: 'Enter an answer to continue.' })
-
-  const correct = isCorrectAnswer(answer, details[answers.length])
-  answers.push({ answer, correct })
-  const correctCount = answers.filter((entry) => entry.correct).length
-  const complete = answers.length === details.length
-  if (!complete) {
-    database.prepare('UPDATE claims SET answers_json = ?, correct_count = ? WHERE id = ?')
-      .run(JSON.stringify(answers), correctCount, claim.id)
-    return response.json({ correct, answered: answers.length, correctCount, complete: false })
-  }
-
-  if (correctCount < 2) {
-    database.prepare("UPDATE claims SET answers_json = ?, correct_count = ?, status = 'failed' WHERE id = ?")
-      .run(JSON.stringify(answers), correctCount, claim.id)
-    return response.json({ correct, answered: answers.length, correctCount, complete: true, passed: false })
-  }
-
-  const token = randomBytes(24).toString('base64url')
-  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
-  const tokenHash = createHash('sha256').update(token).digest('hex')
-  database.prepare(`
-    UPDATE claims SET answers_json = ?, correct_count = ?, status = 'verified',
-      handover_token_hash = ?, expires_at = ? WHERE id = ?
-  `).run(JSON.stringify(answers), correctCount, tokenHash, expiresAt, claim.id)
-
-  const match = database.prepare('SELECT found_id FROM matches WHERE id = ?').get(claim.match_id)
-  const found = database.prepare('SELECT reporter_name, reporter_email FROM items WHERE id = ?').get(match.found_id)
-  const handoverUrl = `${process.env.PUBLIC_APP_URL ?? 'http://localhost:5173'}/?handover=${encodeURIComponent(token)}`
-  const qrCode = await QRCode.toDataURL(handoverUrl, { errorCorrectionLevel: 'M', margin: 1, width: 220 })
-  return response.json({
-    correct,
-    answered: answers.length,
-    correctCount,
-    complete: true,
-    passed: true,
-    contact: { name: found.reporter_name, email: found.reporter_email },
-    handoverQr: qrCode,
-    expiresAt,
-  })
 })
 
 app.post('/api/handovers/redeem', (request, response) => {
