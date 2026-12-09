@@ -27,6 +27,12 @@
 
 .assistant-panel { color: #0f172a; border-left-color: #bfdbfe; background: #fff; box-shadow: -18px 0 60px rgba(15, 23, 42, .3); }
 .assistant-panel-head { border-bottom-color: #dbeafe; background: #eff6ff; }
+.assistant-auth-status { min-height: 46px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 17px; border-bottom: 1px solid #dbeafe; background: #fff; }
+.assistant-auth-status > span { min-width: 0; display: inline-flex; align-items: center; gap: 7px; color: #475569; font-size: 11px; }
+.assistant-auth-status > span svg { flex: 0 0 auto; color: #0891b2; }
+.assistant-auth-status > span.signed-out { color: #64748b; }
+.assistant-auth-status > button { min-height: 30px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 10px; border: 1px solid #bfdbfe; border-radius: 5px; background: #fff; color: #1d4ed8; font-size: 10px; font-weight: 700; cursor: pointer; }
+.assistant-auth-status > button:hover { border-color: #93c5fd; background: #eff6ff; }
 .assistant-panel-brand h2 { color: #0f172a; }
 .assistant-panel-brand p { color: #64748b; }
 .assistant-orb { border-color: #60a5fa; background: linear-gradient(145deg, #2563eb, #06b6d4); color: #fff; }

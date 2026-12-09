@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Circle, CircleMarker, MapContainer, Polyline, TileLayer, Tooltip, useMap, useMapEvents } from 'react-leaflet'
-import { Activity, ArrowDownRight, ArrowLeft, ArrowRight, Bell, Bot, Check, CheckCircle2, Clock3, Compass, ImagePlus, LocateFixed, LogIn, Mail, MapPin, Plus, Search, Send, ShieldCheck, Sparkles, UserRound, X } from 'lucide-react'
+import { Activity, ArrowDownRight, ArrowLeft, ArrowRight, Bell, Bot, Check, CheckCircle2, Clock3, Compass, ImagePlus, LocateFixed, LogIn, LogOut, Mail, MapPin, Plus, Search, Send, ShieldCheck, Sparkles, UserRound, X } from 'lucide-react'
 import 'leaflet/dist/leaflet.css'
 import './detective.css'
 import './onboarding.css'
@@ -137,6 +137,11 @@ function App() {
     setClaimMatch(match)
   }
 
+  function openAuthModal() {
+    setPendingAuthAction(null)
+    setAuthOpen(true)
+  }
+
   function completeSignIn(session) {
     setAuthSession(session)
     localStorage.setItem('detectiveAuthSession', JSON.stringify(session))
@@ -155,7 +160,13 @@ function App() {
   function signOut() {
     localStorage.removeItem('detectiveAuthSession')
     setAuthSession(null)
-    setNotice('You have signed out.')
+    setAuthOpen(false)
+    setPendingAuthAction(null)
+    setReportOpen(false)
+    setReportGuide(null)
+    setClaimMatch(null)
+    setNotificationOpen(false)
+    setNotice('Logged out successfully')
   }
 
   function rememberRequest(item, email) {
@@ -314,10 +325,9 @@ function App() {
         <button className={view === 'board' ? 'nav-link active' : 'nav-link'} onClick={() => setView('board')}>Case board</button>
         <button className={view === 'map' ? 'nav-link active' : 'nav-link'} onClick={() => setView('map')}>Area Radar Map</button>
         <button className={view === 'reports' ? 'nav-link active' : 'nav-link'} onClick={() => setView('reports')}>All reports <span className="nav-count">{items.length}</span></button>
-        <button className="nav-link auth-nav" title={authSession?.user?.email ?? 'Sign in with email'} onClick={authSession ? signOut : () => { setPendingAuthAction(null); setAuthOpen(true) }}>{authSession ? <><UserRound size={14} />Sign out</> : <><LogIn size={14} />Email login</>}</button>
         <button className={assistantOpen ? 'nav-link assistant-nav active' : 'nav-link assistant-nav'} onClick={() => { setAssistantTab('activity'); setAssistantOpen(true) }}><Bot size={14} />AI Assistant</button>
       </nav>
-      <div className="top-actions"><span className={`server-status ${server}`}><i />{server === 'online' ? 'LIVE CASES' : server === 'loading' ? 'CONNECTING' : 'SERVER OFFLINE'}</span><div className="notification-wrap"><button className="notification-trigger" aria-label={`${unreadNotifications} unread notifications`} onClick={() => setNotificationOpen((open) => !open)}><Bell size={16} />{unreadNotifications > 0 && <span>{unreadNotifications}</span>}</button>{notificationOpen && <div className="notification-menu"><div className="notification-menu-heading"><strong>Match updates</strong><span>{unreadNotifications} new</span></div>{notifications.length ? notifications.map((notification) => <article key={notification.id} className={notification.readAt ? 'notification-row read' : 'notification-row'}><p>{notification.message}</p><button onClick={() => openNotification(notification)}>{notification.itemId === matches.find((match) => match.id === notification.matchId)?.lost.id ? 'Verify claim by email' : 'Review match'} <ArrowRight size={13} /></button></article>) : <p className="notification-empty">New match alerts for your tracked requests will appear here.</p>}</div>}</div><button className="report-button" onClick={() => openReport()}><Plus size={16} />File a report</button></div>
+      <div className="top-actions"><span className={`server-status ${server}`}><i />{server === 'online' ? 'LIVE CASES' : server === 'loading' ? 'CONNECTING' : 'SERVER OFFLINE'}</span><div className="notification-wrap"><button className="notification-trigger" aria-label={`${unreadNotifications} unread notifications`} onClick={() => setNotificationOpen((open) => !open)}><Bell size={16} />{unreadNotifications > 0 && <span>{unreadNotifications}</span>}</button>{notificationOpen && <div className="notification-menu"><div className="notification-menu-heading"><strong>Match updates</strong><span>{unreadNotifications} new</span></div>{notifications.length ? notifications.map((notification) => <article key={notification.id} className={notification.readAt ? 'notification-row read' : 'notification-row'}><p>{notification.message}</p><button onClick={() => openNotification(notification)}>{notification.itemId === matches.find((match) => match.id === notification.matchId)?.lost.id ? 'Verify claim by email' : 'Review match'} <ArrowRight size={13} /></button></article>) : <p className="notification-empty">New match alerts for your tracked requests will appear here.</p>}</div>}</div>{authSession?.token ? <div className="header-account"><span className="header-email" title={authSession.user?.email}><UserRound size={14} /><span>{authSession.user?.email}</span></span><button className="header-logout" onClick={signOut}><LogOut size={14} /><span>Log Out</span></button></div> : <button className="header-login" onClick={openAuthModal}><LogIn size={15} />Log In</button>}<button className="report-button" onClick={() => openReport()}><Plus size={16} />File a report</button></div>
     </header>
 
     <main id="top" className="page-content">
@@ -364,6 +374,9 @@ function App() {
       events={agentEvents}
       geminiConfigured={geminiConfigured}
       pendingClaims={pendingClaims}
+      authEmail={authSession?.user?.email}
+      onLogin={openAuthModal}
+      onSignOut={signOut}
       onClose={() => setAssistantOpen(false)}
       onOpenClaim={(match) => { setAssistantOpen(false); openClaim(match) }}
       onStartReport={(type, guide) => { setAssistantOpen(false); openReport(type, guide) }}
@@ -655,7 +668,7 @@ function Field({ name, label, wide, textarea, ...props }) {
   return <label className={`field-label ${wide ? 'wide' : ''}`}>{label}<Control name={name} {...props} /></label>
 }
 
-function AssistantPanel({ activeTab, setActiveTab, events, geminiConfigured, pendingClaims, onClose, onOpenClaim, onStartReport }) {
+function AssistantPanel({ activeTab, setActiveTab, events, geminiConfigured, pendingClaims, authEmail, onLogin, onSignOut, onClose, onOpenClaim, onStartReport }) {
   const [guideType, setGuideType] = useState('lost')
   const [description, setDescription] = useState('')
   const [image, setImage] = useState(null)
@@ -703,6 +716,7 @@ function AssistantPanel({ activeTab, setActiveTab, events, geminiConfigured, pen
   return <div className="assistant-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
     <aside className="assistant-panel" role="dialog" aria-modal="true" aria-labelledby="assistant-title">
       <header className="assistant-panel-head"><div className="assistant-panel-brand"><span className="assistant-orb"><Bot size={20} /></span><div><h2 id="assistant-title">AI Detective Assistant</h2><p><i className={geminiConfigured ? 'agent-led online' : 'agent-led'} />{geminiConfigured ? 'Autonomous agent online' : 'Assistant ready · AI key needed for scans'}</p></div></div><button className="icon-button" onClick={onClose} aria-label="Close AI Assistant"><X size={18} /></button></header>
+      <div className="assistant-auth-status"><span className={authEmail ? 'signed-in' : 'signed-out'}>{authEmail ? <><UserRound size={14} />{authEmail}</> : 'You are signed out'}</span><button onClick={authEmail ? onSignOut : onLogin}>{authEmail ? <><LogOut size={13} />Log Out</> : <><LogIn size={13} />Log In</>}</button></div>
       <nav className="assistant-tabs" aria-label="Assistant tools">{tabs.map(({ id, label, icon: Icon, count }) => <button key={id} className={activeTab === id ? 'selected' : ''} onClick={() => setActiveTab(id)}><Icon size={14} />{label}{count > 0 && <span>{count}</span>}</button>)}</nav>
       <div className="assistant-panel-body">
         {activeTab === 'activity' && <section className="assistant-activity"><div className="assistant-section-title"><div><p className="eyebrow">AUTONOMOUS DETECTIVE</p><h3>Scan activity</h3></div><span className={geminiConfigured ? 'agent-state active' : 'agent-state'}><i />{geminiConfigured ? 'LIVE' : 'STANDBY'}</span></div><p className="assistant-intro">Recent status from report scans, candidate matching, and verification handoffs.</p><div className="agent-log-list">{events.length ? [...events].reverse().map((entry) => <article className={`agent-log ${entry.eventType}`} key={entry.id}><span className="agent-log-mark"><Activity size={13} /></span><div><p>{entry.message}</p><time>{new Date(entry.createdAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</time></div></article>) : <div className="assistant-empty"><Activity size={20} /><strong>Waiting for agent activity</strong><p>New scans will appear here as reports are submitted.</p></div>}</div><p className="assistant-live-note"><span /> Updates every few seconds</p></section>}

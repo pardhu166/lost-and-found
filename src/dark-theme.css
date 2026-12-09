@@ -28,6 +28,15 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline-colo
 .main-nav .nav-link.active { color: #0f172a; }
 .main-nav .nav-link.active::after { background: #2563eb; }
 .nav-count { color: #1d4ed8; background: #dbeafe; }
+.header-login, .header-logout { min-height: 34px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 0 12px; border: 1px solid #2563eb; border-radius: 5px; font-size: 11px; font-weight: 700; white-space: nowrap; cursor: pointer; }
+.header-login { color: #fff; background: #2563eb; }
+.header-login:hover { border-color: #1d4ed8; background: #1d4ed8; }
+.header-account { display: inline-flex; align-items: center; gap: 7px; }
+.header-email { max-width: 180px; display: inline-flex; align-items: center; gap: 6px; padding: 6px 9px; overflow: hidden; border: 1px solid #bae6fd; border-radius: 999px; background: #f0f9ff; color: #0e7490; font-size: 10px; white-space: nowrap; }
+.header-email svg { flex: 0 0 auto; color: #0891b2; }
+.header-email span { overflow: hidden; text-overflow: ellipsis; }
+.header-logout { border-color: #bfdbfe; color: #1d4ed8; background: #fff; }
+.header-logout:hover { background: #eff6ff; }
 .page-kicker { border-color: #cbd5e1; }
 .page-kicker > i { background: #94a3b8; }
 .welcome-row .eyebrow > i { background: #06b6d4; }
@@ -201,4 +210,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline-colo
 
 @media (max-width: 720px) {
   .main-nav { background: #fff; border-color: #cbd5e1; }
+  .header-account { gap: 4px; }
+  .header-email { width: 30px; height: 30px; justify-content: center; padding: 0; }
+  .header-email span { display: none; }
+  .header-login, .header-logout { min-height: 32px; gap: 5px; padding: 0 8px; font-size: 9px; }
 }
