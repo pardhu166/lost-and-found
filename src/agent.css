@@ -1,0 +1,20 @@
+.notification-wrap { position: relative; }
+.notification-trigger { width: 34px; height: 34px; position: relative; display: grid; place-items: center; border: 1px solid #dfe5dc; background: #f9faf7; color: #53685b; cursor: pointer; }
+.notification-trigger:hover { background: #ebf1e8; }
+.notification-trigger > span { position: absolute; top: -5px; right: -5px; min-width: 15px; height: 15px; display: grid; place-items: center; padding: 0 3px; border-radius: 50%; background: #df6346; color: white; font: 8px var(--mono); }
+.notification-menu { width: min(330px, calc(100vw - 28px)); max-height: 390px; position: absolute; top: calc(100% + 10px); right: -54px; z-index: 700; overflow: auto; border: 1px solid #dce3da; background: var(--paper); box-shadow: 0 12px 32px rgba(31, 46, 37, .18); }
+.notification-menu-heading { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; padding: 11px 13px; border-bottom: 1px solid #e8ece6; background: var(--paper); }
+.notification-menu-heading strong { color: #35463a; font: 600 12px var(--display); }
+.notification-menu-heading span { color: #7d897f; font: 8px var(--mono); }
+.notification-row { padding: 11px 13px; border-bottom: 1px solid #edf0ea; }
+.notification-row.read { opacity: .7; }
+.notification-row p { margin: 0 0 8px; color: #59665d; font-size: 10px; line-height: 1.5; }
+.notification-row button { display: inline-flex; align-items: center; gap: 5px; padding: 0; border: 0; background: transparent; color: #3e7054; font-size: 9px; font-weight: 700; cursor: pointer; }
+.notification-empty { margin: 0; padding: 16px 13px; color: #7a857e; font-size: 10px; line-height: 1.5; }
+.suggestion-panel > small { grid-column: 1 / -1; display: flex; gap: 4px; padding-top: 7px; border-top: 1px solid #e5ebe1; color: #74806e; font-size: 8px; line-height: 1.45; }
+.suggestion-panel > small strong { flex: 0 0 auto; color: #50664a; }
+@media (max-width: 720px) {
+  .top-actions { gap: 8px !important; }
+  .notification-trigger { width: 30px; height: 30px; }
+  .notification-menu { right: -42px; }
+}
